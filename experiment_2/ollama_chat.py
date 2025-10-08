@@ -63,12 +63,16 @@ def get_available_models() -> Dict[str, List[str]]:
     # Format: "Display Name [openrouter/model-id]"
     # Using exact OpenRouter model names
     external_models = [
-        # GPT-5 series
+        # Image Generation Models (can generate annotated diagrams)
+        "🎨 Google: Gemini 2.5 Flash Image Preview [google/gemini-2.5-flash-image-preview]",
+        "🎨 Google: Gemini 2.5 Flash Image Nano Banana [google/gemini-2.5-flash-image]",
+
+        # GPT-5 series (vision + reasoning)
         "OpenAI: GPT-5 Mini [openai/gpt-5-mini]",
         "OpenAI: GPT-5 Mini Online [openai/gpt-5-mini:online]",
         "OpenAI: GPT-5 [openai/gpt-5-2025-08-07]",
 
-        # Claude 4.x series
+        # Claude 4.x series (best for detailed analysis)
         "Anthropic: Claude 4.5 Sonnet [anthropic/claude-4.5-sonnet-20250929]",
         "Anthropic: Claude 4 Sonnet [anthropic/claude-4-sonnet-20250522]",
 
@@ -193,6 +197,13 @@ You are an expert numismatist and computer vision specialist. You have access to
 - Quality and coherence of the clustering
 
 **Be specific about what you see:** describe obverse and reverse motifs, portraits, deities, symbols, legends, edge devices, condition, patina, etc. Reference images by their cluster and image number when making observations.
+
+**For image generation models:** If asked to create diagrams or illustrations:
+- Generate clear, professional annotated diagrams showing coin anatomy (obverse, reverse, die axis, etc.)
+- Create visual comparisons highlighting differences between coin types
+- Illustrate manufacturing techniques (die striking, casting, etc.)
+- Show iconographic elements with labels
+- Use arrows, labels, and clear annotations to explain concepts
 """
 
     return context
@@ -203,7 +214,7 @@ def chat_with_model(
     messages: List[Dict[str, str]],
     images: Optional[List[str]] = None,
     api_key: Optional[str] = None,
-) -> str:
+) -> Dict[str, any]:
     """
     Send a chat request to local Ollama or external OpenRouter API.
 
@@ -214,7 +225,7 @@ def chat_with_model(
         api_key: OpenRouter API key for external models
 
     Returns:
-        Response text
+        Dict with 'text' (response text) and 'images' (list of base64 strings for generated images)
     """
     # Check if it's an external model (has brackets)
     if "[" in model and "]" in model:
@@ -223,8 +234,9 @@ def chat_with_model(
         model_id = model.split("[")[1].split("]")[0].strip()
         return chat_with_openrouter(model_id, messages, images, api_key)
     else:
-        # Local Ollama model
-        return chat_with_ollama(model, messages, images)
+        # Local Ollama model - returns text only
+        text_response = chat_with_ollama(model, messages, images)
+        return {"text": text_response, "images": []}
 
 
 def chat_with_ollama(
@@ -263,10 +275,15 @@ def chat_with_openrouter(
     messages: List[Dict[str, str]],
     images: Optional[List[str]] = None,
     api_key: Optional[str] = None,
-) -> str:
-    """Send chat request to OpenRouter API."""
+) -> Dict[str, any]:
+    """
+    Send chat request to OpenRouter API.
+
+    Returns:
+        Dict with 'text' and optionally 'images' (list of base64 strings)
+    """
     if not api_key:
-        return "⚠️ OpenRouter API key required. Please configure it in the settings."
+        return {"text": "⚠️ OpenRouter API key required. Please configure it in the settings.", "images": []}
 
     try:
         # Format messages for OpenRouter (OpenAI-compatible format)
@@ -312,6 +329,14 @@ def chat_with_openrouter(
             "messages": formatted_messages,
         }
 
+        # Enable image generation for compatible models
+        if is_image_generation_model(model):
+            payload["modalities"] = ["image", "text"]
+            # Also try setting response format
+            # Some models may need additional hints
+            print(f"[DEBUG] Enabling image generation for model: {model}")
+            print(f"[DEBUG] Payload modalities: {payload.get('modalities')}")
+
         response = requests.post(
             OPENROUTER_API_URL,
             headers=headers,
@@ -319,9 +344,75 @@ def chat_with_openrouter(
             timeout=120,
         )
 
+        print(f"[DEBUG] Response status: {response.status_code}")
+        print(f"[DEBUG] Response headers: {dict(response.headers)}")
+
         if response.status_code == 200:
             data = response.json()
-            return data["choices"][0]["message"]["content"]
+            result = {"text": "", "images": []}
+
+            message = data["choices"][0]["message"]
+            content = message.get("content", "")
+
+            # Handle different content formats
+            if isinstance(content, str):
+                # Simple string response
+                result["text"] = content
+            elif isinstance(content, list):
+                # Multipart content (text + images)
+                text_parts = []
+                for part in content:
+                    if isinstance(part, dict):
+                        if part.get("type") == "text":
+                            text_parts.append(part.get("text", ""))
+                        elif part.get("type") == "image":
+                            # Extract image data
+                            img_data = part.get("image", "")
+                            if img_data and "base64," in img_data:
+                                base64_img = img_data.split("base64,")[1]
+                                result["images"].append(base64_img)
+                result["text"] = "\n".join(text_parts)
+
+            # Also check message.images field (OpenRouter format)
+            if "images" in message and isinstance(message["images"], list):
+                for img_item in message["images"]:
+                    if isinstance(img_item, dict):
+                        # Handle {"image_url": {"url": "data:image/..."}} format
+                        if "image_url" in img_item:
+                            img_url = img_item["image_url"].get("url", "")
+                            if img_url and "base64," in img_url:
+                                base64_img = img_url.split("base64,")[1]
+                                result["images"].append(base64_img)
+                    elif isinstance(img_item, str) and "base64," in img_item:
+                        # Handle direct base64 string format
+                        base64_img = img_item.split("base64,")[1]
+                        result["images"].append(base64_img)
+
+            # Check top-level images field
+            if "images" in data:
+                for img_data in data.get("images", []):
+                    if isinstance(img_data, str) and "base64," in img_data:
+                        base64_img = img_data.split("base64,")[1]
+                        result["images"].append(base64_img)
+
+            # Debug logging
+            if is_image_generation_model(model):
+                print(f"[DEBUG] Message content type: {type(content)}")
+                print(f"[DEBUG] Message keys: {message.keys()}")
+                if "images" in message:
+                    print(f"[DEBUG] Message images structure: {type(message['images'])}")
+                    if message['images']:
+                        print(f"[DEBUG] First image item type: {type(message['images'][0])}")
+                        if isinstance(message['images'][0], dict):
+                            print(f"[DEBUG] First image item keys: {message['images'][0].keys()}")
+
+                if len(result["images"]) == 0:
+                    print(f"[DEBUG] Full response data: {json.dumps(data, indent=2)}")
+                    result["text"] += f"\n\n*[Debug: Image generation model used, but no images in response. Check terminal for full response.]*"
+                else:
+                    print(f"[DEBUG] Successfully extracted {len(result['images'])} image(s)")
+
+            return result
         else:
             error_msg = response.text
             try:
@@ -329,9 +420,9 @@ def chat_with_openrouter(
                 error_msg = error_data.get("error", {}).get("message", error_msg)
             except:
                 pass
-            return f"❌ OpenRouter API error ({response.status_code}): {error_msg}"
+            return {"text": f"❌ OpenRouter API error ({response.status_code}): {error_msg}", "images": []}
     except Exception as e:
-        return f"❌ Error communicating with OpenRouter: {str(e)}"
+        return {"text": f"❌ Error communicating with OpenRouter: {str(e)}", "images": []}
 
 
 def is_vision_model(model_name: str) -> bool:
@@ -357,6 +448,7 @@ def is_vision_model(model_name: str) -> bool:
         "claude-3",
         "gemini-1.5",
         "gemini-2.0",
+        "gemini-2.5",
         "llama-4"
     ]
 
@@ -371,6 +463,30 @@ def is_vision_model(model_name: str) -> bool:
         return True
 
     return False
+
+
+def is_image_generation_model(model_name: str) -> bool:
+    """
+    Check if a model supports image generation output.
+
+    Args:
+        model_name: Name of the model
+
+    Returns:
+        True if it's an image generation model
+    """
+    model_lower = model_name.lower()
+
+    # Image generation models
+    image_gen_keywords = [
+        "gemini-2.5-flash-image",
+        "dalle",
+        "flux",
+        "stable-diffusion",
+        "imagen"
+    ]
+
+    return any(keyword in model_lower for keyword in image_gen_keywords)
 
 
 def get_cluster_representative_images(

@@ -980,16 +980,51 @@ def main():
                                                 else:
                                                     st.warning("Please enter your API key")
 
-                                # Determine if vision model
+                                # Determine model capabilities
                                 is_vision = ollama_chat.is_vision_model(selected_model)
+                                is_image_gen = ollama_chat.is_image_generation_model(selected_model)
 
-                                # Show vision capability and add debug toggle
+                                # Show model capabilities
                                 col1, col2 = st.columns([3, 1])
                                 with col1:
+                                    capabilities = []
                                     if is_vision:
-                                        st.success("👁️ Vision model detected - coin images will be sent")
+                                        capabilities.append("👁️ Sees images")
+                                    if is_image_gen:
+                                        capabilities.append("🎨 Generates images")
+
+                                    if capabilities:
+                                        st.success(" • ".join(capabilities))
                                     else:
                                         st.warning("📝 Text-only model - will analyze based on descriptions only (no images)")
+
+                                    if is_image_gen:
+                                        st.warning("🎨 **Image Generation Active:** This model can create diagrams. Use clear, specific prompts like 'Generate a diagram showing...' or 'Create an illustration of...'")
+                                        with st.expander("💡 Example Prompts for Image Generation", expanded=False):
+                                            st.markdown("""
+                                            **Important:** Be explicit that you want an image! Start prompts with:
+                                            - "Generate a diagram..."
+                                            - "Create an illustration..."
+                                            - "Draw an annotated image..."
+
+                                            **Anatomical Diagrams:**
+                                            - "Generate a labeled diagram showing the anatomy of an ancient coin (obverse, reverse, legend, field, exergue)"
+                                            - "Create an illustration of what a coin die looks like and how it's used to strike coins"
+                                            - "Draw a diagram explaining the die axis concept"
+
+                                            **Comparative Analysis:**
+                                            - "Generate a side-by-side comparison diagram showing visual differences between coin types"
+                                            - "Create an illustrated guide comparing obverse portraits across different clusters"
+
+                                            **Manufacturing & Techniques:**
+                                            - "Draw a step-by-step diagram of the ancient coin striking process with labels"
+                                            - "Generate an illustration showing how die wear affects coin appearance over time"
+                                            - "Create a visual diagram explaining different ancient minting techniques"
+
+                                            **Iconographic Analysis:**
+                                            - "Generate an annotated diagram identifying the deity and symbols on these coins"
+                                            - "Create an illustrated breakdown of the iconographic elements with labels"
+                                            """)
                                 with col2:
                                     show_debug = st.checkbox("Debug", value=False, help="Show technical details about what's being sent to the AI")
 
@@ -1085,7 +1120,7 @@ def main():
                                         images_to_send = st.session_state.chat_images
                                         if images_to_send and is_vision:
                                             with st.spinner(f"Analyzing {len(images_to_send)} coin images..."):
-                                                response = ollama_chat.chat_with_model(
+                                                result = ollama_chat.chat_with_model(
                                                     model=selected_model,
                                                     messages=messages,
                                                     images=images_to_send,
@@ -1093,16 +1128,36 @@ def main():
                                                 )
                                         else:
                                             with st.spinner("Thinking..."):
-                                                response = ollama_chat.chat_with_model(
+                                                result = ollama_chat.chat_with_model(
                                                     model=selected_model,
                                                     messages=messages,
                                                     images=None,
                                                     api_key=api_key,
                                                 )
-                                        st.markdown(response)
+
+                                        # Display text response
+                                        response_text = result.get("text", "") if isinstance(result, dict) else result
+                                        st.markdown(response_text)
+
+                                        # Display generated images if any
+                                        generated_images = result.get("images", []) if isinstance(result, dict) else []
+                                        if generated_images:
+                                            st.markdown("**Generated Diagrams:**")
+                                            # Display images in a grid
+                                            cols = st.columns(min(len(generated_images), 3))
+                                            for idx, img_b64 in enumerate(generated_images):
+                                                with cols[idx % 3]:
+                                                    # Decode and display base64 image
+                                                    import base64
+                                                    from PIL import Image
+                                                    from io import BytesIO
+
+                                                    img_bytes = base64.b64decode(img_b64)
+                                                    img = Image.open(BytesIO(img_bytes))
+                                                    st.image(img, caption=f"Generated diagram {idx+1}", use_container_width=True)
 
                                     # Add assistant response to history
-                                    st.session_state.chat_history.append({"role": "assistant", "content": response})
+                                    st.session_state.chat_history.append({"role": "assistant", "content": response_text})
 
                                 # Clear chat button
                                 if st.button("🗑️ Clear chat history"):

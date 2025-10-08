@@ -1,5 +1,9 @@
 # Real coin map
 
+## Experimental notes
+
+- The current latest version is available under the latest `experiment_n` folder. Feel free to ignore the earlier ones.
+
 ## Project Description
 
 - You like maps, you like coins.

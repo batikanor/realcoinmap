@@ -16,6 +16,7 @@ from averaging import METHOD_TO_FUNC, SUPPORTED_METHODS, get_precomputed_path, s
 import base64
 from io import BytesIO
 import embedding_viz
+import ollama_chat
 
 
 # --- Paths ---
@@ -243,78 +244,211 @@ def compute_average_image_mean(paths: List[Path], target_size: Tuple[int, int] =
 
 
 def main():
-    st.set_page_config(page_title="CN Mints Map", layout="wide")
-    st.title("Corpus Nummorum - Mints Map Browser")
+    st.set_page_config(
+        page_title="Corpus Nummorum Explorer",
+        page_icon="🪙",
+        layout="wide",
+        initial_sidebar_state="expanded"
+    )
+
+    # Custom CSS for professional styling
+    st.markdown("""
+    <style>
+        /* Main app styling */
+        .stApp {
+        }
+
+        /* Sidebar styling */
+        section[data-testid="stSidebar"] {
+            background: linear-gradient(180deg, #1a1f2e 0%, #2d3748 100%);
+        }
+
+        section[data-testid="stSidebar"] .stMarkdown {
+            color: #e2e8f0;
+        }
+
+        section[data-testid="stSidebar"] label {
+            color: #cbd5e0 !important;
+        }
+
+        /* Headers */
+        h1 {
+            color: #1a202c;
+            font-family: 'Georgia', serif;
+            border-bottom: 3px solid #4299e1;
+            padding-bottom: 10px;
+        }
+
+        h2 {
+            color: #2d3748;
+            font-family: 'Georgia', serif;
+            margin-top: 2rem;
+        }
+
+        h3 {
+            color: #4a5568;
+            font-family: 'Georgia', serif;
+        }
+
+        /* Expander styling */
+        .streamlit-expanderHeader {
+            background-color: #f7fafc;
+            border-radius: 8px;
+            border: 1px solid #e2e8f0;
+        }
+
+        /* Button styling */
+        .stButton > button {
+            background: linear-gradient(90deg, #4299e1 0%, #667eea 100%);
+            color: white;
+            border: none;
+            padding: 0.5rem 1rem;
+            border-radius: 8px;
+            font-weight: 600;
+            transition: all 0.3s;
+        }
+
+        .stButton > button:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 4px 12px rgba(66, 153, 225, 0.4);
+        }
+
+        /* Metrics styling */
+        [data-testid="metric-container"] {
+            background-color: #ffffff;
+            border: 1px solid #e2e8f0;
+            padding: 1rem;
+            border-radius: 8px;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+        }
+
+        /* Success/Warning/Error messages */
+        .stSuccess {
+            background-color: #c6f6d5;
+            border-left: 4px solid #48bb78;
+        }
+
+        .stWarning {
+            background-color: #feebc8;
+            border-left: 4px solid #ed8936;
+        }
+
+        .stInfo {
+            background-color: #bee3f8;
+            border-left: 4px solid #4299e1;
+        }
+
+        /* Plotly charts */
+        .js-plotly-plot {
+            border-radius: 8px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+        }
+    </style>
+    """, unsafe_allow_html=True)
+
+    # App header with subtitle
+    st.markdown("""
+    <h1 style='text-align: center; margin-bottom: 0;'>
+        "Real" Coin Map
+    </h1>
+    <p style='text-align: center; color: #718096; font-size: 1.1rem; margin-top: 0.5rem;'>
+        Advanced Visual Analysis of Ancient Coin Collections
+    </p>
+    """, unsafe_allow_html=True)
 
     with st.sidebar:
-        st.markdown("Select a mint from the map or dropdown to view its coins.")
-        max_per_mint = st.number_input("Max images per mint", min_value=5, max_value=200, value=30, step=5)
-        trim = st.checkbox("Trim uniform borders in images", value=st.session_state.get("trim_borders", False), help="Removes uniform black/white borders around images for a cleaner gallery and previews.")
-        st.session_state["trim_borders"] = trim
+        # Professional sidebar header
+        st.markdown("""
+        <div style='text-align: center; padding: 1rem 0; border-bottom: 2px solid #4a5568; margin-bottom: 1rem;'>
+            <h3 style='color: #e2e8f0; margin: 0;'>⚙️ Configuration</h3>
+        </div>
+        """, unsafe_allow_html=True)
 
-        marker_size = st.slider("Marker icon size", 16, 96, value=int(st.session_state.get("marker_size", 32)))
-        hover_size = st.slider("Hover preview size", 64, 256, value=int(st.session_state.get("hover_size", 128)))
-        st.session_state["marker_size"] = marker_size
-        st.session_state["hover_size"] = hover_size
+        # Map Configuration Section
+        with st.expander("🗺️ **Map Display**", expanded=True):
+            max_per_mint = st.number_input("Max images per mint", min_value=5, max_value=200, value=30, step=5)
 
-        st.markdown("---")
-        st.markdown("### Embedding Visualization")
-        show_embedding_viz = st.checkbox("Show embedding clusters", value=st.session_state.get("show_embedding_viz", False), help="Visualize coins using CLIP embeddings and dimensionality reduction")
-        st.session_state["show_embedding_viz"] = show_embedding_viz
-
-        if show_embedding_viz:
-            reduction_method = st.selectbox(
-                "Reduction method",
-                options=["PCA", "t-SNE", "UMAP"],
-                index=0,
-                help="PCA is fastest, UMAP often gives best separation, t-SNE is between them"
+            # Set default to True for trim borders
+            trim = st.checkbox(
+                "Trim uniform borders",
+                value=st.session_state.get("trim_borders", True),  # Default True
+                help="Removes black/white borders for cleaner display"
             )
-            st.session_state["reduction_method"] = reduction_method
+            st.session_state["trim_borders"] = trim
 
-            max_coins_viz = st.number_input(
-                "Max coins to visualize",
-                min_value=10,
-                max_value=1000,
-                value=st.session_state.get("max_coins_viz", 200),
-                step=10,
-                help="Limit number of coins for faster computation"
+            marker_size = st.slider("Marker size", 16, 96, value=int(st.session_state.get("marker_size", 48)))
+            hover_size = st.slider("Hover preview", 64, 256, value=int(st.session_state.get("hover_size", 150)))
+            st.session_state["marker_size"] = marker_size
+            st.session_state["hover_size"] = hover_size
+
+        # Embedding Analysis Section
+        with st.expander("📊 **Embedding Analysis**", expanded=False):
+            # Default to True for show embedding clusters
+            show_embedding_viz = st.checkbox(
+                "Enable cluster visualization",
+                value=st.session_state.get("show_embedding_viz", True),  # Default True
+                help="AI-powered coin clustering using CLIP embeddings"
             )
-            st.session_state["max_coins_viz"] = max_coins_viz
+            st.session_state["show_embedding_viz"] = show_embedding_viz
 
-            show_images_on_plot = st.checkbox(
-                "Show images on 2D plot",
-                value=st.session_state.get("show_images_on_plot", False),
-                help="Display actual coin images instead of dots on 2D scatter plot (may be slow with many coins)"
-            )
-            st.session_state["show_images_on_plot"] = show_images_on_plot
-
-            enable_clustering = st.checkbox(
-                "Color by clusters",
-                value=st.session_state.get("enable_clustering", False),
-                help="Apply k-means clustering and color points by cluster"
-            )
-            st.session_state["enable_clustering"] = enable_clustering
-
-            if enable_clustering:
-                n_clusters = st.slider(
-                    "Number of clusters",
-                    min_value=2,
-                    max_value=10,
-                    value=st.session_state.get("n_clusters", 5),
-                    help="Number of clusters for k-means"
+            if show_embedding_viz:
+                reduction_method = st.selectbox(
+                    "Algorithm",
+                    options=["PCA", "t-SNE", "UMAP"],
+                    index=1,  # Default to t-SNE
+                    help="t-SNE: best for clusters | UMAP: preserves global structure | PCA: fastest"
                 )
-                st.session_state["n_clusters"] = n_clusters
+                st.session_state["reduction_method"] = reduction_method
 
-        st.markdown("---")
-        st.markdown("### Compute all averages using")
-        if st.button("Pixel mean", use_container_width=True):
-            st.session_state["compute_all_method"] = "pixel_mean"
-        if st.button("Pixel median", use_container_width=True):
-            st.session_state["compute_all_method"] = "pixel_median"
-        if st.button("CLIP prototype", use_container_width=True):
-            st.session_state["compute_all_method"] = "clip_prototype"
-        if st.button("NMF parts", use_container_width=True):
-            st.session_state["compute_all_method"] = "nmf_parts"
+                max_coins_viz = st.number_input(
+                    "Sample size",
+                    min_value=10,
+                    max_value=1000,
+                    value=st.session_state.get("max_coins_viz", 100),
+                    step=10,
+                    help="Number of coins to analyze"
+                )
+                st.session_state["max_coins_viz"] = max_coins_viz
+
+                # Default to True for show images on plot
+                show_images_on_plot = st.checkbox(
+                    "Display coin images",
+                    value=st.session_state.get("show_images_on_plot", True),  # Default True
+                    help="Show actual coins on 2D plot instead of dots"
+                )
+                st.session_state["show_images_on_plot"] = show_images_on_plot
+
+                # Default to True for clustering
+                enable_clustering = st.checkbox(
+                    "Apply clustering",
+                    value=st.session_state.get("enable_clustering", True),  # Default True
+                    help="Group coins by visual similarity"
+                )
+                st.session_state["enable_clustering"] = enable_clustering
+
+                if enable_clustering:
+                    n_clusters = st.slider(
+                        "Clusters",
+                        min_value=2,
+                        max_value=10,
+                        value=st.session_state.get("n_clusters", 5),
+                        help="Number of visual groups"
+                    )
+                    st.session_state["n_clusters"] = n_clusters
+        # Average Computation Section
+        with st.expander("🔄 **Batch Processing**", expanded=False):
+            st.markdown("**Generate all mint averages:**")
+            col1, col2 = st.columns(2)
+            with col1:
+                if st.button("Pixel Mean", use_container_width=True):
+                    st.session_state["compute_all_method"] = "pixel_mean"
+                if st.button("CLIP Prototype", use_container_width=True):
+                    st.session_state["compute_all_method"] = "clip_prototype"
+            with col2:
+                if st.button("Pixel Median", use_container_width=True):
+                    st.session_state["compute_all_method"] = "pixel_median"
+                if st.button("NMF Parts", use_container_width=True):
+                    st.session_state["compute_all_method"] = "nmf_parts"
 
         method_to_run = st.session_state.get("compute_all_method")
         if method_to_run:
@@ -348,15 +482,31 @@ def main():
 
     # Interactive map via Folium (click to select), with fallback
     selected_mint: str = st.session_state.get("selected_mint", "")
-    # Map marker mode toggle
-    marker_mode = "circles"
+    # Map marker mode toggle - default to clip_prototype
     with st.sidebar:
-        marker_mode = st.selectbox("Map markers", options=["circles", "pixel_mean", "pixel_median", "clip_prototype", "nmf_parts"], help="Choose how mint markers are rendered on the map. If a precomputed image exists for a method, it will be shown as the marker icon; otherwise a blue circle is used.")
+        with st.expander("🎨 **Map Markers**", expanded=False):
+            marker_mode = st.selectbox(
+                "Marker style",
+                options=["circles", "pixel_mean", "pixel_median", "clip_prototype", "nmf_parts"],
+                index=3,  # Default to clip_prototype
+                format_func=lambda x: {
+                    "circles": "Simple Circles",
+                    "pixel_mean": "Pixel Mean",
+                    "pixel_median": "Pixel Median",
+                    "clip_prototype": "CLIP Prototype (Recommended)",
+                    "nmf_parts": "NMF Parts"
+                }.get(x, x),
+                help="CLIP Prototype shows the most representative coin from each mint"
+            )
 
     if FOLIUM_AVAILABLE and not df_map.empty:
         avg_lat = float(df_map["lat"].mean())
         avg_lon = float(df_map["lon"].mean())
         m = folium.Map(location=[avg_lat, avg_lon], zoom_start=6, control_scale=True)
+
+        # Add fullscreen button
+        from folium.plugins import Fullscreen
+        Fullscreen().add_to(m)
         for _, row in df_map.iterrows():
             mint_name = row["mint"]
             lat = float(row["lat"])
@@ -412,7 +562,7 @@ def main():
                         tooltip=mint_name,
                         popup=mint_name,
                     ).add_to(m)
-        map_state = st_folium(m, width=None, height=500)
+        map_state = st_folium(m, width=None, height=600, returned_objects=["last_object_clicked_popup"])
         clicked_popup = (map_state or {}).get("last_object_clicked_popup")
         if clicked_popup and isinstance(clicked_popup, str) and clicked_popup in mint_index:
             selected_mint = clicked_popup
@@ -420,16 +570,42 @@ def main():
     else:
         st.map(df_map[["lat", "lon"]], use_container_width=True)
 
-    # Selection UI (fallback/override)
-    selectable_mints = sorted([m for m in mint_index.keys() if m in MINT_COORDS])
-    selected_mint = st.selectbox("Choose a mint", options=selectable_mints, index=(selectable_mints.index(selected_mint) if selected_mint in selectable_mints else 0))
+    # Professional mint selection section
+    st.markdown("---")
+    col1, col2, col3 = st.columns([1, 2, 1])
+    with col2:
+        st.markdown("### 🏛️ Select a Mint")
+        selectable_mints = sorted([m for m in mint_index.keys() if m in MINT_COORDS])
+        selected_mint = st.selectbox(
+            "Available mints",
+            options=selectable_mints,
+            index=(selectable_mints.index(selected_mint) if selected_mint in selectable_mints else 0),
+            label_visibility="collapsed"
+        )
 
     if selected_mint:
         images = mint_index.get(selected_mint, [])[: int(max_per_mint)]
+
+        # Metrics row
+        col1, col2, col3, col4 = st.columns(4)
+        with col1:
+            st.metric("Selected Mint", selected_mint)
+        with col2:
+            st.metric("Total Coins", len(mint_index.get(selected_mint, [])))
+        with col3:
+            st.metric("Displayed", len(images))
+        with col4:
+            coords = MINT_COORDS.get(selected_mint, (0, 0))
+            st.metric("Location", f"{coords[0]:.2f}°N, {coords[1]:.2f}°E")
+
+        # Gallery section with better styling
+        st.markdown("---")
+        st.markdown("### 📸 Coin Gallery")
         render_gallery(selected_mint, images, source_map)
 
-        st.divider()
-        st.subheader("Aggregate images for this mint")
+        # Aggregate images section with better organization
+        st.markdown("---")
+        st.markdown("### 🔬 Computational Analysis")
         # Prefer precomputed images when available
         precomputed_root = WORKSPACE_ROOT / "experiment_2" / "precomputed_averages"
         cols = st.columns(4)
@@ -523,14 +699,18 @@ def main():
                 except Exception as e:
                     st.warning(f"nmf_parts failed (install requirements?): {e}")
 
-        with st.expander("Advanced methods (planned)"):
-            st.markdown("- CLIP embedding mean + decoder (VAE) [offline]\n- SVD/PCA dominant components [offline]\n- Diffusion prior mean (concept mix) [offline]")
+        # Embedding Visualization Section - Default is True now
+        if st.session_state.get("show_embedding_viz", True):
+            st.markdown("---")
+            st.markdown("### 🧬 AI-Powered Visual Clustering")
 
-        # Embedding Visualization Section
-        if st.session_state.get("show_embedding_viz", False):
-            st.divider()
-            st.subheader("Embedding-based Coin Clustering")
-            st.markdown(f"Showing {selected_mint} coins in embedding space using **{st.session_state.get('reduction_method', 'PCA')}** dimensionality reduction.")
+            # Professional info box
+            info_col1, info_col2 = st.columns([3, 1])
+            with info_col1:
+                st.info(f"""
+                **{selected_mint}** • {st.session_state.get('reduction_method', 't-SNE')} reduction •
+                CLIP ViT-B/32 embeddings • K-means clustering
+                """)
 
             # Explanation of the methodology
             with st.expander("ℹ️ How are embeddings computed?", expanded=False):
@@ -697,6 +877,239 @@ def main():
                                 with cols[idx % 6]:
                                     img_to_show = load_image_for_display(path, trim)
                                     st.image(img_to_show, caption=f"{idx}: {path.name[:15]}...", use_container_width=True)
+
+                    # Ollama Chat Interface
+                    if labels is not None:
+                        st.markdown("---")
+                        st.markdown("### 💬 AI Analysis Assistant")
+
+                        st.info("Chat with AI about your cluster patterns. The AI has access to coin images and clustering data.")
+
+                        # Get available models
+                        models_dict = ollama_chat.get_available_models()
+                        local_models = models_dict.get("local", [])
+                        external_models = models_dict.get("external", [])
+
+                        # Combine with clear labels
+                        all_models = []
+                        if local_models:
+                            all_models.append("─── 🖥️ LOCAL MODELS (Ollama) ───")
+                            all_models.extend(local_models)
+                        if external_models:
+                            all_models.append("─── ☁️ EXTERNAL MODELS (OpenRouter) ───")
+                            all_models.extend(external_models)
+
+                        if not all_models:
+                            st.warning("⚠️ No models available. Start Ollama or configure OpenRouter.")
+                            with st.expander("Setup Instructions"):
+                                st.code("ollama pull llava:13b  # For vision analysis\nollama pull gemma3:12b-it-qat  # For text-only", language="bash")
+                                st.markdown("[Get OpenRouter API Key →](https://openrouter.ai/keys)")
+                        else:
+                            # Model selection
+                            selected_model = st.selectbox(
+                                "Select model",
+                                options=all_models,
+                                help="Local models run on your machine. External models use OpenRouter API (all support vision).",
+                                index=1 if len(all_models) > 1 else 0  # Skip separator
+                            )
+
+                            # Skip if separator selected
+                            if "───" in selected_model:
+                                st.info("👆 Please select a model from the list")
+                                selected_model = None
+
+                            if selected_model:
+                                # OpenRouter API key management for external models
+                                api_key = None
+                                if "[" in selected_model and "]" in selected_model:
+                                    # External model - need OpenRouter key
+                                    stored_key = ollama_chat.load_openrouter_key()
+
+                                    if stored_key:
+                                        # Show that key is configured
+                                        col1, col2 = st.columns([4, 1])
+                                        with col1:
+                                            st.success("✅ OpenRouter API key configured")
+                                        with col2:
+                                            if st.button("Change"):
+                                                st.session_state.change_openrouter_key = True
+
+                                        # Allow changing key
+                                        if st.session_state.get("change_openrouter_key", False):
+                                            with st.form("openrouter_key_form"):
+                                                new_key = st.text_input(
+                                                    "New OpenRouter API Key",
+                                                    type="password",
+                                                    help="Get your key from openrouter.ai/keys"
+                                                )
+                                                col1, col2 = st.columns(2)
+                                                with col1:
+                                                    if st.form_submit_button("Save"):
+                                                        if new_key:
+                                                            if ollama_chat.save_openrouter_key(new_key):
+                                                                st.success("✅ API key saved!")
+                                                                st.session_state.change_openrouter_key = False
+                                                                stored_key = new_key
+                                                                st.rerun()
+                                                            else:
+                                                                st.error("Failed to save key")
+                                                with col2:
+                                                    if st.form_submit_button("Cancel"):
+                                                        st.session_state.change_openrouter_key = False
+                                                        st.rerun()
+
+                                        api_key = stored_key
+                                    else:
+                                        # First time - ask for key
+                                        st.info("🔑 OpenRouter API key required for external models")
+                                        with st.form("openrouter_key_form_first"):
+                                            api_key = st.text_input(
+                                                "OpenRouter API Key",
+                                                type="password",
+                                                help="Get your key from openrouter.ai/keys - it will be saved locally (not in git)"
+                                            )
+                                            st.markdown("[Get your OpenRouter API key →](https://openrouter.ai/keys)")
+
+                                            if st.form_submit_button("Save & Continue"):
+                                                if api_key:
+                                                    if ollama_chat.save_openrouter_key(api_key):
+                                                        st.success("✅ API key saved! You can now chat.")
+                                                        st.rerun()
+                                                    else:
+                                                        st.error("Failed to save key")
+                                                else:
+                                                    st.warning("Please enter your API key")
+
+                                # Determine if vision model
+                                is_vision = ollama_chat.is_vision_model(selected_model)
+
+                                # Show vision capability and add debug toggle
+                                col1, col2 = st.columns([3, 1])
+                                with col1:
+                                    if is_vision:
+                                        st.success("👁️ Vision model detected - coin images will be sent")
+                                    else:
+                                        st.warning("📝 Text-only model - will analyze based on descriptions only (no images)")
+                                with col2:
+                                    show_debug = st.checkbox("Debug", value=False, help="Show technical details about what's being sent to the AI")
+
+                                # Build context with multiple images per cluster
+                                images_per_cluster = 3
+                                cluster_sizes = [len(np.where(labels == i)[0]) for i in sorted(np.unique(labels))]
+                                cluster_images = ollama_chat.get_cluster_representative_images(
+                                    labels,
+                                    valid_paths,
+                                    n_per_cluster=images_per_cluster
+                                )
+
+                                context = ollama_chat.build_cluster_context(
+                                    mint_name=selected_mint,
+                                    reduction_method=reduction_method,
+                                    n_clusters=len(np.unique(labels)),
+                                    cluster_sizes=cluster_sizes,
+                                    cluster_images=cluster_images,
+                                    total_coins=len(valid_paths),
+                                    include_images=is_vision,
+                                    images_per_cluster=images_per_cluster,
+                                )
+
+                                # Initialize chat history in session state
+                                if "chat_history" not in st.session_state:
+                                    st.session_state.chat_history = []
+                                    st.session_state.chat_context_set = False
+
+                                # Reset context if model changed or mint changed
+                                n_clusters = len(np.unique(labels)) if labels is not None else 0
+                                current_config = f"{selected_model}_{selected_mint}_{reduction_method}_{n_clusters}"
+                                if st.session_state.get("last_config") != current_config:
+                                    st.session_state.chat_context_set = False
+                                    st.session_state.last_config = current_config
+                                    st.session_state.chat_history = []  # Clear history on config change
+
+                                # Set context on first message or after reset
+                                if not st.session_state.chat_context_set:
+                                    # Prepare images for vision models - send in order by cluster
+                                    image_data = []
+                                    if is_vision:
+                                        for cluster_id in sorted(cluster_images.keys()):
+                                            for img_path in cluster_images[cluster_id]:
+                                                encoded = ollama_chat.encode_image_for_ollama(img_path, max_size=512)
+                                                if encoded:
+                                                    image_data.append(encoded)
+
+                                        # Show user how many images are being sent
+                                        if image_data:
+                                            st.info(f"📸 Loaded {len(image_data)} coin images for AI analysis ({images_per_cluster} per cluster)")
+                                        else:
+                                            st.warning("⚠️ No images could be loaded. Check that coin images exist for this mint.")
+
+                                    st.session_state.chat_context = context
+                                    st.session_state.chat_images = image_data if is_vision else None
+                                    st.session_state.chat_context_set = True
+
+                                # Show debug info if enabled
+                                if show_debug:
+                                    with st.expander("🔍 Debug Information", expanded=False):
+                                        st.write("**Context Setup:**")
+                                        st.write(f"- Vision model: {is_vision}")
+                                        st.write(f"- Images in session: {len(st.session_state.chat_images) if st.session_state.chat_images else 0}")
+                                        st.write(f"- Images per cluster: {images_per_cluster}")
+                                        st.write(f"- Context length: {len(st.session_state.chat_context)} chars")
+                                        if st.session_state.chat_images:
+                                            st.write(f"- First image size: ~{len(st.session_state.chat_images[0]) / 1024:.1f} KB (base64)")
+                                        st.code(st.session_state.chat_context[:1000] + "...", language="markdown")
+
+                                # Display chat history
+                                for message in st.session_state.chat_history:
+                                    with st.chat_message(message["role"]):
+                                        st.markdown(message["content"])
+
+                                # Chat input
+                                if prompt := st.chat_input("Ask about the cluster patterns, visual similarities, or historical significance..."):
+                                    # Add user message to history
+                                    st.session_state.chat_history.append({"role": "user", "content": prompt})
+
+                                    # Display user message
+                                    with st.chat_message("user"):
+                                        st.markdown(prompt)
+
+                                    # Prepare messages
+                                    messages = [
+                                        {"role": "system", "content": st.session_state.chat_context},
+                                    ]
+                                    messages.extend(st.session_state.chat_history)
+
+                                    # Get AI response
+                                    with st.chat_message("assistant"):
+                                        # Show debug info about images being sent
+                                        images_to_send = st.session_state.chat_images
+                                        if images_to_send and is_vision:
+                                            with st.spinner(f"Analyzing {len(images_to_send)} coin images..."):
+                                                response = ollama_chat.chat_with_model(
+                                                    model=selected_model,
+                                                    messages=messages,
+                                                    images=images_to_send,
+                                                    api_key=api_key,
+                                                )
+                                        else:
+                                            with st.spinner("Thinking..."):
+                                                response = ollama_chat.chat_with_model(
+                                                    model=selected_model,
+                                                    messages=messages,
+                                                    images=None,
+                                                    api_key=api_key,
+                                                )
+                                        st.markdown(response)
+
+                                    # Add assistant response to history
+                                    st.session_state.chat_history.append({"role": "assistant", "content": response})
+
+                                # Clear chat button
+                                if st.button("🗑️ Clear chat history"):
+                                    st.session_state.chat_history = []
+                                    st.session_state.chat_context_set = False
+                                    st.session_state.chat_images = None
+                                    st.rerun()
 
             except ImportError as e:
                 st.error(f"Missing dependency: {e}")

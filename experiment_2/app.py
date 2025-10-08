@@ -15,6 +15,7 @@ from PIL import Image
 from averaging import METHOD_TO_FUNC, SUPPORTED_METHODS, get_precomputed_path, save_precomputed_image
 import base64
 from io import BytesIO
+import embedding_viz
 
 
 # --- Paths ---
@@ -257,6 +258,54 @@ def main():
         st.session_state["hover_size"] = hover_size
 
         st.markdown("---")
+        st.markdown("### Embedding Visualization")
+        show_embedding_viz = st.checkbox("Show embedding clusters", value=st.session_state.get("show_embedding_viz", False), help="Visualize coins using CLIP embeddings and dimensionality reduction")
+        st.session_state["show_embedding_viz"] = show_embedding_viz
+
+        if show_embedding_viz:
+            reduction_method = st.selectbox(
+                "Reduction method",
+                options=["PCA", "t-SNE", "UMAP"],
+                index=0,
+                help="PCA is fastest, UMAP often gives best separation, t-SNE is between them"
+            )
+            st.session_state["reduction_method"] = reduction_method
+
+            max_coins_viz = st.number_input(
+                "Max coins to visualize",
+                min_value=10,
+                max_value=1000,
+                value=st.session_state.get("max_coins_viz", 200),
+                step=10,
+                help="Limit number of coins for faster computation"
+            )
+            st.session_state["max_coins_viz"] = max_coins_viz
+
+            show_images_on_plot = st.checkbox(
+                "Show images on 2D plot",
+                value=st.session_state.get("show_images_on_plot", False),
+                help="Display actual coin images instead of dots on 2D scatter plot (may be slow with many coins)"
+            )
+            st.session_state["show_images_on_plot"] = show_images_on_plot
+
+            enable_clustering = st.checkbox(
+                "Color by clusters",
+                value=st.session_state.get("enable_clustering", False),
+                help="Apply k-means clustering and color points by cluster"
+            )
+            st.session_state["enable_clustering"] = enable_clustering
+
+            if enable_clustering:
+                n_clusters = st.slider(
+                    "Number of clusters",
+                    min_value=2,
+                    max_value=10,
+                    value=st.session_state.get("n_clusters", 5),
+                    help="Number of clusters for k-means"
+                )
+                st.session_state["n_clusters"] = n_clusters
+
+        st.markdown("---")
         st.markdown("### Compute all averages using")
         if st.button("Pixel mean", use_container_width=True):
             st.session_state["compute_all_method"] = "pixel_mean"
@@ -476,6 +525,186 @@ def main():
 
         with st.expander("Advanced methods (planned)"):
             st.markdown("- CLIP embedding mean + decoder (VAE) [offline]\n- SVD/PCA dominant components [offline]\n- Diffusion prior mean (concept mix) [offline]")
+
+        # Embedding Visualization Section
+        if st.session_state.get("show_embedding_viz", False):
+            st.divider()
+            st.subheader("Embedding-based Coin Clustering")
+            st.markdown(f"Showing {selected_mint} coins in embedding space using **{st.session_state.get('reduction_method', 'PCA')}** dimensionality reduction.")
+
+            # Explanation of the methodology
+            with st.expander("ℹ️ How are embeddings computed?", expanded=False):
+                reduction_method = st.session_state.get('reduction_method', 'PCA')
+
+                st.markdown("""
+                ### Embedding Computation Pipeline
+
+                **1. Visual Feature Extraction with CLIP**
+                - Each coin image is encoded using **CLIP (Contrastive Language-Image Pre-training)**, a neural network trained on 400M image-text pairs
+                - CLIP's vision transformer (ViT-B/32) extracts a **512-dimensional embedding vector** that captures semantic visual features
+                - These embeddings are **L2-normalized** to unit length, ensuring cosine similarity between vectors represents visual similarity
+                - The model captures high-level visual concepts (shapes, textures, patterns) rather than raw pixels
+
+                **2. Dimensionality Reduction**
+                """)
+
+                if reduction_method == "PCA":
+                    st.markdown("""
+                    **Principal Component Analysis (PCA)**
+                    - Linear transformation that projects 512D embeddings to 2D/3D space
+                    - Preserves **maximum variance** in the data while minimizing reconstruction error
+                    - Fast and deterministic (same input always produces same output)
+                    - Best for: Quick visualization, understanding overall data structure
+                    - Limitation: Assumes linear relationships, may not capture complex manifold structure
+                    """)
+                elif reduction_method == "t-SNE":
+                    st.markdown("""
+                    **t-Distributed Stochastic Neighbor Embedding (t-SNE)**
+                    - Non-linear dimensionality reduction optimized for visualization
+                    - Preserves **local neighborhoods**: similar coins cluster together
+                    - Uses Student's t-distribution in low-dimensional space to prevent crowding
+                    - Perplexity parameter (automatically adjusted) balances local vs global structure
+                    - Best for: Discovering tight clusters and local patterns
+                    - Limitation: Non-deterministic, doesn't preserve global distances, slow for large datasets
+                    """)
+                elif reduction_method == "UMAP":
+                    st.markdown("""
+                    **Uniform Manifold Approximation and Projection (UMAP)**
+                    - Modern non-linear reduction based on Riemannian geometry and algebraic topology
+                    - Preserves both **local and global structure** better than t-SNE
+                    - Constructs a fuzzy topological representation of the high-dimensional data
+                    - Projects to low dimensions while maintaining manifold structure
+                    - Best for: Balanced view of local clusters and global relationships
+                    - Faster than t-SNE, more deterministic, better preservation of distances
+                    """)
+
+                st.markdown("""
+                **3. Visual Interpretation**
+                - **Distance**: Coins close together in the plot have similar visual features
+                - **Clusters**: Groups of nearby coins share common visual characteristics (deity type, iconography, style)
+                - **Outliers**: Isolated coins are visually distinct from the majority
+
+                **4. Optional K-Means Clustering**
+                - When enabled, applies k-means algorithm to partition embeddings into k distinct groups
+                - Each coin is assigned to the cluster with the nearest centroid in embedding space
+                - Colors in the visualization correspond to cluster membership
+                """)
+
+            try:
+                # Get images for this mint (limited by max_coins_viz)
+                max_coins = int(st.session_state.get("max_coins_viz", 200))
+                viz_images = images[:max_coins]
+
+                if len(viz_images) < 3:
+                    st.warning("Need at least 3 coins for visualization.")
+                else:
+                    with st.spinner("Computing CLIP embeddings..."):
+                        # Compute embeddings with caching
+                        embeddings, valid_paths = embedding_viz.compute_clip_embeddings(
+                            viz_images,
+                            cache_key=f"{selected_mint}_{max_coins}",
+                            force_recompute=False
+                        )
+
+                    st.success(f"Computed embeddings for {len(valid_paths)} coins")
+
+                    # Get reduction method
+                    reduction_method = st.session_state.get("reduction_method", "PCA")
+
+                    # Compute 2D and 3D coordinates
+                    with st.spinner(f"Reducing dimensions with {reduction_method}..."):
+                        if reduction_method == "PCA":
+                            coords_2d = embedding_viz.reduce_dimensions_pca(embeddings, n_components=2)
+                            coords_3d = embedding_viz.reduce_dimensions_pca(embeddings, n_components=3)
+                        elif reduction_method == "t-SNE":
+                            coords_2d = embedding_viz.reduce_dimensions_tsne(embeddings, n_components=2)
+                            coords_3d = embedding_viz.reduce_dimensions_tsne(embeddings, n_components=3)
+                        elif reduction_method == "UMAP":
+                            try:
+                                coords_2d = embedding_viz.reduce_dimensions_umap(embeddings, n_components=2)
+                                coords_3d = embedding_viz.reduce_dimensions_umap(embeddings, n_components=3)
+                            except ImportError:
+                                st.warning("UMAP not installed, falling back to PCA. Install with: pip install umap-learn")
+                                coords_2d = embedding_viz.reduce_dimensions_pca(embeddings, n_components=2)
+                                coords_3d = embedding_viz.reduce_dimensions_pca(embeddings, n_components=3)
+                        else:
+                            coords_2d = embedding_viz.reduce_dimensions_pca(embeddings, n_components=2)
+                            coords_3d = embedding_viz.reduce_dimensions_pca(embeddings, n_components=3)
+
+                    # Optional clustering
+                    labels = None
+                    if st.session_state.get("enable_clustering", False):
+                        n_clusters = int(st.session_state.get("n_clusters", 5))
+                        with st.spinner(f"Computing {n_clusters} clusters..."):
+                            labels = embedding_viz.compute_clusters(embeddings, n_clusters=n_clusters, method="kmeans")
+
+                    # Create visualizations
+                    point_size = int(st.session_state.get("marker_size", 32)) // 4  # Scale down for scatter
+                    trim = st.session_state.get("trim_borders", False)
+                    hover_sz = int(st.session_state.get("hover_size", 128))
+                    show_imgs = st.session_state.get("show_images_on_plot", False)
+
+                    col1, col2 = st.columns(2)
+
+                    with col1:
+                        fig_2d = embedding_viz.create_scatter_plot_2d(
+                            coords_2d,
+                            valid_paths,
+                            labels=labels,
+                            point_size=point_size,
+                            hover_image_size=hover_sz,
+                            trim_borders=trim,
+                            title=f"2D {reduction_method} Projection",
+                            show_images=show_imgs
+                        )
+                        st.plotly_chart(fig_2d, use_container_width=True)
+
+                    with col2:
+                        fig_3d = embedding_viz.create_scatter_plot_3d(
+                            coords_3d,
+                            valid_paths,
+                            labels=labels,
+                            point_size=point_size,
+                            hover_image_size=hover_sz,
+                            trim_borders=trim,
+                            title=f"3D {reduction_method} Projection",
+                            show_images=show_imgs
+                        )
+                        st.plotly_chart(fig_3d, use_container_width=True)
+
+                    if show_imgs:
+                        st.info(f"💡 2D plot shows actual coin images. 3D uses larger dots. Hover shows filenames. Image size controlled by 'Hover preview size' slider (current: {int(st.session_state.get('hover_size', 128))}).")
+                    else:
+                        st.info(f"💡 Hover shows coin filenames. Enable 'Show images on 2D plot' to see actual images. Point size controlled by 'Marker icon size' slider (current: {int(st.session_state.get('marker_size', 32))}).")
+
+                    # Display coins by cluster if clustering is enabled
+                    if labels is not None:
+                        st.markdown("### Coins by Cluster")
+                        for cluster_id in sorted(np.unique(labels)):
+                            cluster_indices = np.where(labels == cluster_id)[0]
+                            with st.expander(f"Cluster {cluster_id} ({len(cluster_indices)} coins)", expanded=(cluster_id == 0)):
+                                cols = st.columns(5)
+                                for idx, point_idx in enumerate(cluster_indices[:10]):  # Show first 10 per cluster
+                                    with cols[idx % 5]:
+                                        img_to_show = load_image_for_display(valid_paths[point_idx], trim)
+                                        st.image(img_to_show, caption=f"{point_idx}: {valid_paths[point_idx].name[:20]}...", use_container_width=True)
+                    else:
+                        # Show all images in grid
+                        if st.checkbox("Show all coins in grid", value=False):
+                            st.markdown("### All Coins in Embedding Order")
+                            cols = st.columns(6)
+                            for idx, path in enumerate(valid_paths[:30]):  # Show first 30
+                                with cols[idx % 6]:
+                                    img_to_show = load_image_for_display(path, trim)
+                                    st.image(img_to_show, caption=f"{idx}: {path.name[:15]}...", use_container_width=True)
+
+            except ImportError as e:
+                st.error(f"Missing dependency: {e}")
+                st.markdown("Install required packages:\n```bash\npip install plotly open-clip-torch torch scikit-learn\n# Optional: pip install umap-learn\n```")
+            except Exception as e:
+                st.error(f"Visualization failed: {e}")
+                import traceback
+                st.code(traceback.format_exc())
 
 
 if __name__ == "__main__":
